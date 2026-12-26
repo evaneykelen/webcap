@@ -4,7 +4,7 @@ A tiny, zero-dependency native macOS utility that captures any local HTML file o
 
 Built with Swift, SwiftUI, AppKit, WebKit, CoreGraphics, and ImageIO — compiled straight from `swiftc` with no Xcode project and no third-party dependencies.
 
-<img width="754" height="481" alt="20261226-110615-067704-ApULFt4g" src="https://github.com/user-attachments/assets/7659ba04-35a7-4192-a743-12113902ebe9" />
+<img width="668" height="368" alt="20261226-112655-067706-Nd1X3Fga" src="https://github.com/user-attachments/assets/cc1bc7a6-2629-4e24-9038-f10be9fe33bb" />
 
 ## Features
 
