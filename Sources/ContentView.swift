@@ -315,6 +315,7 @@ struct ContentView: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .frame(height: 26)
 
                 HStack(spacing: 12) {
                     Toggle("Ignore height", isOn: $model.ignoreHeight)
@@ -384,8 +385,10 @@ struct ContentView: View {
                     .controlSize(.small)
                 }
             }
+            .frame(height: 24)
         }
         .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .frame(minWidth: 480, minHeight: 255)
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $model.isDropTargeted) { providers in
             model.handleDropProviders(providers)

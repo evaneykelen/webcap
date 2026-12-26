@@ -125,7 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         win.title = "Webcap"
         win.minSize = NSSize(width: 480, height: 255)
-        win.contentView = NSHostingView(rootView: ContentView(model: viewModel))
+        let hosting = NSHostingView(rootView: ContentView(model: viewModel))
+        hosting.sizingOptions = []
+        win.contentView = hosting
         win.center()
         win.makeKeyAndOrderFront(nil)
         self.window = win

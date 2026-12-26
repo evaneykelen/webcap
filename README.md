@@ -18,6 +18,16 @@ Built with Swift, SwiftUI, AppKit, WebKit, CoreGraphics, and ImageIO — compile
 - **Datetime-stamped output**: saves collision-safe files to `~/Desktop/webcap-YYYY-MM-DD-HHMMSS.png`, clears the URL field on success, and offers **Reveal in Finder**.
 - **Unoccluded WebKit rendering**: keeps `requestAnimationFrame`, `ResizeObserver`, web fonts, and SVG overlays alive even for viewports larger than your display.
 
+## Download
+
+Download the latest release (`Webcap-v1.0.0-macos-arm64.zip` for Apple Silicon) from [Releases](https://github.com/evaneykelen/webcap/releases/latest), unzip it, and move `Webcap.app` into `/Applications`.
+
+Because the app is ad-hoc signed rather than notarized with an Apple Developer ID, macOS Gatekeeper may block the first launch. Allow it in **System Settings → Privacy & Security**, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Webcap.app
+```
+
 ## Requirements
 
 - macOS with Xcode Command Line Tools (`xcode-select --install`)
