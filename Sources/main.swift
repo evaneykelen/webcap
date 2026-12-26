@@ -1,0 +1,181 @@
+import AppKit
+import SwiftUI
+
+private struct CLIOptions {
+    var captureURL: String?
+    var outputPath: String?
+    var width: Int = CaptureResolution.defaultResolution.width
+    var height: Int = CaptureResolution.defaultResolution.height
+    var scale: CaptureScale = .x1
+    var ignoreHeight: Bool = false
+}
+
+private func printUsage() {
+    print("""
+    Usage:
+      Webcap                                                                                  Launch GUI
+      Webcap --capture <url> [--width <px>] [--height <px>] [--scale <1|2|3>] [--full-page] [--out <path>]
+    """)
+}
+
+private func parseArgs(_ args: [String]) -> CLIOptions {
+    var opts = CLIOptions()
+    var i = 1
+    while i < args.count {
+        switch args[i] {
+        case "--capture":
+            guard i + 1 < args.count else {
+                fputs("Error: --capture requires a URL or file path.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.captureURL = args[i]
+        case "--out":
+            guard i + 1 < args.count else {
+                fputs("Error: --out requires an output file path.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.outputPath = args[i]
+        case "--width":
+            guard i + 1 < args.count, let w = Int(args[i + 1]) else {
+                fputs("Error: --width requires an integer pixel value.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.width = w
+        case "--height":
+            guard i + 1 < args.count, let h = Int(args[i + 1]) else {
+                fputs("Error: --height requires an integer pixel value.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.height = h
+        case "--scale":
+            guard i + 1 < args.count,
+                  let raw = Int(args[i + 1]),
+                  let parsedScale = CaptureScale(rawValue: raw) else {
+                fputs("Error: --scale must be 1, 2, or 3.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.scale = parsedScale
+        case "--full-page", "--ignore-height":
+            opts.ignoreHeight = true
+        case "-h", "--help":
+            printUsage()
+            exit(0)
+        default:
+            fputs("Unknown argument: \(args[i])\n", stderr)
+            printUsage()
+            exit(1)
+        }
+        i += 1
+    }
+    return opts
+}
+
+private func buildMenuBar() -> NSMenu {
+    let mainMenu = NSMenu()
+
+    let appItem = NSMenuItem()
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Quit Webcap",
+                    action: #selector(NSApplication.terminate(_:)),
+                    keyEquivalent: "q")
+    appItem.submenu = appMenu
+    mainMenu.addItem(appItem)
+
+    let editItem = NSMenuItem()
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    editMenu.addItem(.separator())
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editItem.submenu = editMenu
+    mainMenu.addItem(editItem)
+
+    return mainMenu
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let viewModel = AppViewModel()
+    var window: NSWindow?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let first = urls.first else { return }
+        let value = first.isFileURL ? first.path : first.absoluteString
+        viewModel.handleDroppedString(value)
+    }
+
+    func showMainWindow() {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 275),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Webcap"
+        win.minSize = NSSize(width: 480, height: 255)
+        win.contentView = NSHostingView(rootView: ContentView(model: viewModel))
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        self.window = win
+    }
+}
+
+private let options = parseArgs(CommandLine.arguments)
+let app = NSApplication.shared
+
+var retainedDelegate: AppDelegate?
+
+if let captureURL = options.captureURL {
+    app.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        let renderer = WebRenderer()
+        do {
+            let homeDir = OutputPath.resolveHomeDir()
+            let target = try URLNormalizer.normalize(captureURL, homeDir: homeDir)
+            let resolution = try CaptureResolution.validated(width: options.width,
+                                                             height: options.height)
+            let outputURL: URL
+            if let explicitOut = options.outputPath {
+                outputURL = URL(fileURLWithPath: explicitOut)
+            } else {
+                outputURL = OutputPath.buildDesktopURL(homeDir: homeDir).url
+            }
+            try await renderer.capture(target: target,
+                                       resolution: resolution,
+                                       scale: options.scale,
+                                       ignoreHeight: options.ignoreHeight,
+                                       outputURL: outputURL)
+            print(outputURL.path)
+            fflush(stdout)
+            exit(0)
+        } catch {
+            fputs("Error: \(error.localizedDescription)\n", stderr)
+            fflush(stderr)
+            exit(1)
+        }
+    }
+    app.run()
+} else {
+    MainActor.assumeIsolated {
+        let delegate = AppDelegate()
+        retainedDelegate = delegate
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.mainMenu = buildMenuBar()
+        delegate.showMainWindow()
+        app.activate(ignoringOtherApps: true)
+    }
+    app.run()
+}
