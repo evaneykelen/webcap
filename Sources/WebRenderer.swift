@@ -22,6 +22,8 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
                  resolution: CaptureResolution,
                  scale: CaptureScale = .x1,
                  ignoreHeight: Bool = false,
+                 wait: CaptureWait = .auto,
+                 onStatus: (@MainActor (String) -> Void)? = nil,
                  outputURL: URL) async throws -> CaptureResolution {
         if target.isFileURL && !FileManager.default.fileExists(atPath: target.url.path) {
             throw WebcapError.message("Local file not found: \(target.url.path)")
@@ -49,8 +51,18 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         window.setFrame(frame, display: true)
 
+        let config = WKWebViewConfiguration()
+        if wait == .auto {
+            let trackerScript = WKUserScript(
+                source: Self.activityTrackerScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+            config.userContentController.addUserScript(trackerScript)
+        }
+
         let wv = WKWebView(frame: NSRect(origin: .zero, size: size),
-                           configuration: WKWebViewConfiguration())
+                           configuration: config)
         wv.navigationDelegate = self
         window.contentView = wv
         window.orderBack(nil)
@@ -58,8 +70,24 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
         offscreenWindow = window
         webView = wv
 
+        onStatus?("Loading page…")
         try await loadAndWait(target: target, webView: wv)
-        await waitForPageReady(webView: wv)
+
+        switch wait {
+        case .none:
+            await waitForPageReady(webView: wv)
+        case .auto:
+            onStatus?("Waiting for page to settle…")
+            await waitForAutoSettle(webView: wv, quietMs: 450, maxWaitMs: 6000)
+            await waitForPageReady(webView: wv)
+        case .fixed(let seconds):
+            let label = seconds.rounded() == seconds
+                ? "\(Int(seconds))s"
+                : String(format: "%.1fs", seconds)
+            onStatus?("Waiting \(label)…")
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            await waitForPageReady(webView: wv)
+        }
 
         var finalLogical = resolution
         if ignoreHeight {
@@ -71,11 +99,15 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
                 let fullSize = NSSize(width: finalLogical.width, height: finalLogical.height)
                 window.setFrame(NSRect(origin: origin, size: fullSize), display: true)
                 wv.frame = NSRect(origin: .zero, size: fullSize)
-                await waitForPageReady(webView: wv)
+                if wait == .auto {
+                    await waitForAutoSettle(webView: wv, quietMs: 350, maxWaitMs: 2500)
+                }
+                await waitForPageReady(webView: wv, eagerLoadImages: true)
             }
         }
 
         let outputPixels = finalLogical.scaled(by: scale)
+        onStatus?("Capturing \(outputPixels.label) PNG…")
         let windowBackingScale = max(1.0, Double(window.backingScaleFactor))
         let snapshotPointsWidth = max(
             Double(finalLogical.width),
@@ -212,13 +244,163 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
         try saveCGImageAsPNG(finalImage, dpi: scale.dpi, to: outputURL)
     }
 
-    private func waitForPageReady(webView: WKWebView) async {
+    private static let activityTrackerScript = """
+    (() => {
+      if (window.__webcapTracker) return;
+      let pending = 0;
+      let lastActivity = Date.now();
+      const bump = () => { lastActivity = Date.now(); };
+
+      if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch;
+        window.fetch = function (...args) {
+          pending += 1;
+          bump();
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            pending = Math.max(0, pending - 1);
+            bump();
+          };
+          try {
+            const result = origFetch.apply(this, args);
+            if (result && typeof result.then === 'function') {
+              result.then(finish, finish);
+            } else {
+              finish();
+            }
+            return result;
+          } catch (err) {
+            finish();
+            throw err;
+          }
+        };
+      }
+
+      if (typeof window.XMLHttpRequest === 'function') {
+        const origOpen = XMLHttpRequest.prototype.open;
+        const origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (...args) {
+          this.__webcapTracked = true;
+          return origOpen.apply(this, args);
+        };
+        XMLHttpRequest.prototype.send = function (...args) {
+          if (!this.__webcapTracked) {
+            return origSend.apply(this, args);
+          }
+          pending += 1;
+          bump();
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            pending = Math.max(0, pending - 1);
+            bump();
+          };
+          this.addEventListener('loadend', finish, { once: true });
+          this.addEventListener('error', finish, { once: true });
+          this.addEventListener('abort', finish, { once: true });
+          try {
+            return origSend.apply(this, args);
+          } catch (err) {
+            finish();
+            throw err;
+          }
+        };
+      }
+
+      try {
+        if (typeof PerformanceObserver === 'function') {
+          const perfObserver = new PerformanceObserver(() => {
+            bump();
+          });
+          perfObserver.observe({ type: 'resource', buffered: false });
+        }
+      } catch (_) {}
+
+      window.__webcapTracker = {
+        getPending: () => pending,
+        getLastActivity: () => lastActivity
+      };
+    })();
+    """
+
+    private func waitForAutoSettle(webView: WKWebView, quietMs: Int, maxWaitMs: Int) async {
+        let script = """
+        const start = Date.now();
+        let lastDomMutation = start;
+        const target = document.documentElement || document.body;
+        const observer = target ? new MutationObserver(() => {
+          lastDomMutation = Date.now();
+        }) : null;
+        if (observer && target) {
+          observer.observe(target, { childList: true, subtree: true });
+        }
+        try {
+          while (Date.now() - start < maxWaitMs) {
+            const now = Date.now();
+            const tracker = window.__webcapTracker;
+            const pending = tracker ? tracker.getPending() : 0;
+            const lastNet = tracker ? tracker.getLastActivity() : start;
+            const fontsReady = !document.fonts || document.fonts.status === 'loaded';
+            const imgsReady = Array.from(document.images).every(img => img.complete);
+            const lastEvent = Math.max(lastDomMutation, lastNet);
+            if (pending === 0 && fontsReady && imgsReady && (now - lastEvent) >= quietMs) {
+              return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return false;
+        } finally {
+          if (observer) {
+            observer.disconnect();
+          }
+        }
+        """
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            let finish: @MainActor () -> Void = {
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume()
+            }
+
+            let guardNs = UInt64(maxWaitMs + 1000) * 1_000_000
+            let guardTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: guardNs)
+                finish()
+            }
+
+            webView.callAsyncJavaScript(
+                script,
+                arguments: ["quietMs": quietMs, "maxWaitMs": maxWaitMs],
+                in: nil,
+                in: .page
+            ) { _ in
+                guardTask.cancel()
+                Task { @MainActor in
+                    finish()
+                }
+            }
+        }
+    }
+
+    private func waitForPageReady(webView: WKWebView, eagerLoadImages: Bool = false) async {
         let script = """
         const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
         if (document.fonts && document.fonts.ready) {
           await document.fonts.ready;
         }
         const imgs = Array.from(document.images);
+        if (eagerLoadImages) {
+          for (const img of imgs) {
+            if (img.loading === 'lazy') {
+              img.loading = 'eager';
+            }
+          }
+        }
         await Promise.all(imgs.map(img => {
           if (img.complete) {
             return typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve();
@@ -254,7 +436,12 @@ final class WebRenderer: NSObject, WKNavigationDelegate {
                 finish()
             }
 
-            webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { _ in
+            webView.callAsyncJavaScript(
+                script,
+                arguments: ["eagerLoadImages": eagerLoadImages],
+                in: nil,
+                in: .page
+            ) { _ in
                 guardTask.cancel()
                 Task { @MainActor in
                     finish()

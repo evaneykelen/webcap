@@ -27,6 +27,12 @@ final class AppViewModel: ObservableObject {
             updateIdleStatus()
         }
     }
+    @Published var delay: CaptureDelay = .auto {
+        didSet {
+            persistSettings()
+            updateIdleStatus()
+        }
+    }
     @Published var customWidthText: String = "2056" {
         didSet {
             persistSettings()
@@ -62,6 +68,7 @@ final class AppViewModel: ObservableObject {
         self.customHeightText = saved.customHeight
         self.ignoreHeight = saved.ignoreHeight
         self.scale = saved.scale
+        self.delay = saved.delay
         self.isInitializing = false
         updateIdleStatus()
     }
@@ -73,24 +80,26 @@ final class AppViewModel: ObservableObject {
             customWidth: customWidthText,
             customHeight: customHeightText,
             ignoreHeight: ignoreHeight,
-            scale: scale
+            scale: scale,
+            delay: delay
         ).save(to: defaults)
     }
 
     private func updateIdleStatus() {
         guard !isInitializing, !isBusy && !isError && lastSavedURL == nil else { return }
+        let suffix = delay.fixedSeconds.map { " (\(scale.label), \($0)s delay)" } ?? " (\(scale.label))"
         if let res = selectedPreset.resolution {
             let scaled = res.scaled(by: scale)
             if ignoreHeight {
-                statusText = "Ready — \(scaled.width)×auto PNG (\(scale.label)) → ~/Desktop"
+                statusText = "Ready — \(scaled.width)×auto PNG\(suffix) → ~/Desktop"
             } else {
-                statusText = "Ready — \(scaled.label) PNG (\(scale.label)) → ~/Desktop"
+                statusText = "Ready — \(scaled.label) PNG\(suffix) → ~/Desktop"
             }
         } else if let w = Int(customWidthText.trimmingCharacters(in: .whitespaces)) {
             if ignoreHeight {
-                statusText = "Ready — \(w * scale.rawValue)×auto PNG (\(scale.label)) → ~/Desktop"
+                statusText = "Ready — \(w * scale.rawValue)×auto PNG\(suffix) → ~/Desktop"
             } else if let h = Int(customHeightText.trimmingCharacters(in: .whitespaces)) {
-                statusText = "Ready — \(w * scale.rawValue)×\(h * scale.rawValue) PNG (\(scale.label)) → ~/Desktop"
+                statusText = "Ready — \(w * scale.rawValue)×\(h * scale.rawValue) PNG\(suffix) → ~/Desktop"
             }
         }
     }
@@ -155,6 +164,7 @@ final class AppViewModel: ObservableObject {
 
         let fullPage = ignoreHeight
         let selectedScale = scale
+        let selectedDelay = delay
         let output = OutputPath.buildDesktopURL(homeDir: homeDir)
         isBusy = true
         isError = false
@@ -165,11 +175,18 @@ final class AppViewModel: ObservableObject {
 
         Task {
             do {
-                let actual = try await renderer.capture(target: target,
-                                                        resolution: resolution,
-                                                        scale: selectedScale,
-                                                        ignoreHeight: fullPage,
-                                                        outputURL: output.url)
+                let actual = try await renderer.capture(
+                    target: target,
+                    resolution: resolution,
+                    scale: selectedScale,
+                    ignoreHeight: fullPage,
+                    wait: selectedDelay.wait,
+                    onStatus: { message in
+                        guard self.isBusy else { return }
+                        self.statusText = message
+                    },
+                    outputURL: output.url
+                )
                 isBusy = false
                 isError = false
                 urlText = ""
@@ -246,27 +263,26 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // URL entry + Submit
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Enter a local file path or remote URL:")
-                    .font(.headline)
+            HStack(spacing: 8) {
+                TextField("https://example.com or /path/to/index.html", text: $model.urlText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { model.submit() }
 
-                HStack(spacing: 8) {
-                    TextField("https://example.com or /path/to/index.html", text: $model.urlText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.submit() }
-
-                    Button("Browse…") {
-                        model.chooseFile()
-                    }
-                    .disabled(model.isBusy)
-
-                    Button("Save") {
-                        model.submit()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(model.isBusy)
+                Button {
+                    model.chooseFile()
+                } label: {
+                    Image(systemName: "folder")
                 }
+                .accessibilityLabel("Choose local file")
+                .help("Choose local file…")
+                .disabled(model.isBusy)
+
+                Button("Save") {
+                    model.submit()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.isBusy)
             }
 
             // Resolution Picker (+ inline custom W x H) and full-page option
@@ -322,6 +338,22 @@ struct ContentView: View {
                         .toggleStyle(.checkbox)
 
                     Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        Text("Delay:")
+                            .foregroundStyle(.secondary)
+                        Picker("Delay", selection: $model.delay) {
+                            Text(CaptureDelay.auto.displayName).tag(CaptureDelay.auto)
+                            Divider()
+                            ForEach(CaptureDelay.manualPresets) { option in
+                                Text(option.displayName).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        .help("Auto waits for network requests and DOM updates to settle. Choose a fixed delay for animations or slow scripts, or None for immediate capture.")
+                    }
 
                     HStack(spacing: 6) {
                         Text("DPI:")
@@ -389,7 +421,7 @@ struct ContentView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .frame(minWidth: 480, minHeight: 255)
+        .frame(minWidth: 480, minHeight: 228)
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $model.isDropTargeted) { providers in
             model.handleDropProviders(providers)
         }

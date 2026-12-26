@@ -10,6 +10,80 @@ enum CaptureScale: Int, CaseIterable, Identifiable, Sendable {
     var dpi: Int { 72 * rawValue }
 }
 
+enum CaptureWait: Equatable, Sendable {
+    case auto
+    case none
+    case fixed(TimeInterval)
+
+    static let maxSeconds: TimeInterval = 60
+
+    static func parseCLI(_ raw: String) -> CaptureWait? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed == "auto" { return .auto }
+        if trimmed == "none" { return CaptureWait.none }
+
+        let numericPart = trimmed.hasSuffix("s") ? String(trimmed.dropLast()) : trimmed
+        guard !numericPart.isEmpty,
+              let seconds = Double(numericPart),
+              seconds.isFinite,
+              seconds >= 0,
+              seconds <= maxSeconds else {
+            return nil
+        }
+        return seconds == 0 ? CaptureWait.none : .fixed(seconds)
+    }
+}
+
+enum CaptureDelay: String, CaseIterable, Identifiable, Sendable {
+    case auto
+    case none
+    case s1 = "1"
+    case s2 = "2"
+    case s3 = "3"
+    case s5 = "5"
+    case s10 = "10"
+
+    static let manualPresets: [CaptureDelay] = [.none, .s1, .s2, .s3, .s5, .s10]
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .none: return "None"
+        case .s1:   return "1s"
+        case .s2:   return "2s"
+        case .s3:   return "3s"
+        case .s5:   return "5s"
+        case .s10:  return "10s"
+        }
+    }
+
+    var wait: CaptureWait {
+        switch self {
+        case .auto: return .auto
+        case .none: return .none
+        case .s1:   return .fixed(1)
+        case .s2:   return .fixed(2)
+        case .s3:   return .fixed(3)
+        case .s5:   return .fixed(5)
+        case .s10:  return .fixed(10)
+        }
+    }
+
+    var fixedSeconds: Int? {
+        switch self {
+        case .auto, .none: return nil
+        case .s1:  return 1
+        case .s2:  return 2
+        case .s3:  return 3
+        case .s5:  return 5
+        case .s10: return 10
+        }
+    }
+}
+
 struct CaptureResolution: Equatable, Hashable, Sendable {
     let width: Int
     let height: Int
@@ -106,6 +180,7 @@ struct AppSettings: Equatable, Sendable {
     var customHeight: String = "1329"
     var ignoreHeight: Bool = false
     var scale: CaptureScale = .x1
+    var delay: CaptureDelay = .auto
 
     private enum Keys {
         static let preset = "webcap.preset"
@@ -113,6 +188,7 @@ struct AppSettings: Equatable, Sendable {
         static let customHeight = "webcap.customHeight"
         static let ignoreHeight = "webcap.ignoreHeight"
         static let scale = "webcap.scale"
+        static let delay = "webcap.delay"
     }
 
     static func load(from defaults: UserDefaults = .standard) -> AppSettings {
@@ -134,6 +210,10 @@ struct AppSettings: Equatable, Sendable {
            let parsedScale = CaptureScale(rawValue: defaults.integer(forKey: Keys.scale)) {
             settings.scale = parsedScale
         }
+        if let rawDelay = defaults.string(forKey: Keys.delay),
+           let parsedDelay = CaptureDelay(rawValue: rawDelay) {
+            settings.delay = parsedDelay
+        }
         return settings
     }
 
@@ -143,6 +223,7 @@ struct AppSettings: Equatable, Sendable {
         defaults.set(customHeight, forKey: Keys.customHeight)
         defaults.set(ignoreHeight, forKey: Keys.ignoreHeight)
         defaults.set(scale.rawValue, forKey: Keys.scale)
+        defaults.set(delay.rawValue, forKey: Keys.delay)
     }
 }
 

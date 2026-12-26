@@ -126,6 +126,36 @@ private func testOutputNaming() throws {
     check(second.filename == "webcap-2026-01-05-090407-1.png", "second desktop filename avoids collision")
 }
 
+private func testCaptureDelays() {
+    check(CaptureDelay.auto.displayName == "Auto" && CaptureDelay.auto.wait == .auto && CaptureDelay.auto.fixedSeconds == nil,
+          "auto delay metadata")
+    check(CaptureDelay.none.displayName == "None" && CaptureDelay.none.wait == .none && CaptureDelay.none.fixedSeconds == nil,
+          "none delay metadata")
+    check(CaptureDelay.s1.displayName == "1s" && CaptureDelay.s1.wait == .fixed(1) && CaptureDelay.s1.fixedSeconds == 1,
+          "1s delay metadata")
+    check(CaptureDelay.s2.displayName == "2s" && CaptureDelay.s2.wait == .fixed(2) && CaptureDelay.s2.fixedSeconds == 2,
+          "2s delay metadata")
+    check(CaptureDelay.s3.displayName == "3s" && CaptureDelay.s3.wait == .fixed(3) && CaptureDelay.s3.fixedSeconds == 3,
+          "3s delay metadata")
+    check(CaptureDelay.s5.displayName == "5s" && CaptureDelay.s5.wait == .fixed(5) && CaptureDelay.s5.fixedSeconds == 5,
+          "5s delay metadata")
+    check(CaptureDelay.s10.displayName == "10s" && CaptureDelay.s10.wait == .fixed(10) && CaptureDelay.s10.fixedSeconds == 10,
+          "10s delay metadata")
+
+    check(CaptureWait.parseCLI("auto") == .auto, "parseCLI auto")
+    check(CaptureWait.parseCLI("AUTO") == .auto, "parseCLI AUTO")
+    check(CaptureWait.parseCLI("none") == CaptureWait.none, "parseCLI none")
+    check(CaptureWait.parseCLI("0") == CaptureWait.none, "parseCLI 0")
+    check(CaptureWait.parseCLI("0s") == CaptureWait.none, "parseCLI 0s")
+    check(CaptureWait.parseCLI("2") == .fixed(2), "parseCLI 2")
+    check(CaptureWait.parseCLI("1.5s") == .fixed(1.5), "parseCLI 1.5s")
+    check(CaptureWait.parseCLI("10") == .fixed(10), "parseCLI 10")
+
+    for bad in ["", "-1", "61", "abc", "nan", "inf"] {
+        check(CaptureWait.parseCLI(bad) == nil, "expected nil for CLI delay '\(bad)'")
+    }
+}
+
 private func testSettingsPersistence() {
     let suiteName = "io.webcap.test.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -139,7 +169,8 @@ private func testSettingsPersistence() {
         customWidth: "1600",
         customHeight: "900",
         ignoreHeight: true,
-        scale: .x3
+        scale: .x3,
+        delay: .s3
     )
     custom.save(to: defaults)
 
@@ -153,6 +184,7 @@ struct TestCore {
         try testURLNormalization()
         try testResolutions()
         try testOutputNaming()
+        testCaptureDelays()
         testSettingsPersistence()
         print("All Webcap unit tests passed.")
     }

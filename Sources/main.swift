@@ -8,13 +8,14 @@ private struct CLIOptions {
     var height: Int = CaptureResolution.defaultResolution.height
     var scale: CaptureScale = .x1
     var ignoreHeight: Bool = false
+    var wait: CaptureWait = .auto
 }
 
 private func printUsage() {
     print("""
     Usage:
-      Webcap                                                                                  Launch GUI
-      Webcap --capture <url> [--width <px>] [--height <px>] [--scale <1|2|3>] [--full-page] [--out <path>]
+      Webcap                                                                                                             Launch GUI
+      Webcap --capture <url> [--width <px>] [--height <px>] [--scale <1|2|3>] [--delay <auto|none|seconds>] [--full-page] [--out <path>]
     """)
 }
 
@@ -60,6 +61,14 @@ private func parseArgs(_ args: [String]) -> CLIOptions {
             }
             i += 1
             opts.scale = parsedScale
+        case "--delay":
+            guard i + 1 < args.count,
+                  let parsedWait = CaptureWait.parseCLI(args[i + 1]) else {
+                fputs("Error: --delay must be auto, none, or seconds between 0 and 60.\n", stderr)
+                exit(1)
+            }
+            i += 1
+            opts.wait = parsedWait
         case "--full-page", "--ignore-height":
             opts.ignoreHeight = true
         case "-h", "--help":
@@ -118,13 +127,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showMainWindow() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 275),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 248),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "Webcap"
-        win.minSize = NSSize(width: 480, height: 255)
+        win.minSize = NSSize(width: 480, height: 228)
         let hosting = NSHostingView(rootView: ContentView(model: viewModel))
         hosting.sizingOptions = []
         win.contentView = hosting
@@ -158,6 +167,7 @@ if let captureURL = options.captureURL {
                                        resolution: resolution,
                                        scale: options.scale,
                                        ignoreHeight: options.ignoreHeight,
+                                       wait: options.wait,
                                        outputURL: outputURL)
             print(outputURL.path)
             fflush(stdout)
