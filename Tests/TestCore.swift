@@ -127,19 +127,19 @@ private func testOutputNaming() throws {
 }
 
 private func testCaptureDelays() {
-    check(CaptureDelay.auto.displayName == "Auto" && CaptureDelay.auto.wait == .auto && CaptureDelay.auto.fixedSeconds == nil,
+    check(CaptureDelay.auto.displayName == "Auto delay" && CaptureDelay.auto.wait == .auto && CaptureDelay.auto.fixedSeconds == nil,
           "auto delay metadata")
-    check(CaptureDelay.none.displayName == "None" && CaptureDelay.none.wait == .none && CaptureDelay.none.fixedSeconds == nil,
+    check(CaptureDelay.none.displayName == "No delay" && CaptureDelay.none.wait == .none && CaptureDelay.none.fixedSeconds == nil,
           "none delay metadata")
-    check(CaptureDelay.s1.displayName == "1s" && CaptureDelay.s1.wait == .fixed(1) && CaptureDelay.s1.fixedSeconds == 1,
+    check(CaptureDelay.s1.displayName == "1s delay" && CaptureDelay.s1.wait == .fixed(1) && CaptureDelay.s1.fixedSeconds == 1,
           "1s delay metadata")
-    check(CaptureDelay.s2.displayName == "2s" && CaptureDelay.s2.wait == .fixed(2) && CaptureDelay.s2.fixedSeconds == 2,
+    check(CaptureDelay.s2.displayName == "2s delay" && CaptureDelay.s2.wait == .fixed(2) && CaptureDelay.s2.fixedSeconds == 2,
           "2s delay metadata")
-    check(CaptureDelay.s3.displayName == "3s" && CaptureDelay.s3.wait == .fixed(3) && CaptureDelay.s3.fixedSeconds == 3,
+    check(CaptureDelay.s3.displayName == "3s delay" && CaptureDelay.s3.wait == .fixed(3) && CaptureDelay.s3.fixedSeconds == 3,
           "3s delay metadata")
-    check(CaptureDelay.s5.displayName == "5s" && CaptureDelay.s5.wait == .fixed(5) && CaptureDelay.s5.fixedSeconds == 5,
+    check(CaptureDelay.s5.displayName == "5s delay" && CaptureDelay.s5.wait == .fixed(5) && CaptureDelay.s5.fixedSeconds == 5,
           "5s delay metadata")
-    check(CaptureDelay.s10.displayName == "10s" && CaptureDelay.s10.wait == .fixed(10) && CaptureDelay.s10.fixedSeconds == 10,
+    check(CaptureDelay.s10.displayName == "10s delay" && CaptureDelay.s10.wait == .fixed(10) && CaptureDelay.s10.fixedSeconds == 10,
           "10s delay metadata")
 
     check(CaptureWait.parseCLI("auto") == .auto, "parseCLI auto")
@@ -178,10 +178,105 @@ private func testSettingsPersistence() {
     check(reloaded == custom, "reloaded settings should match saved settings")
 }
 
+private func testShortcutFiles() throws {
+    let fm = FileManager.default
+    let home = "/Users/test"
+    let tmpDir = fm.temporaryDirectory.appendingPathComponent("webcap_shortcut_\(UUID().uuidString)")
+    try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmpDir) }
+
+    // XML .webloc
+    let xmlWebloc = tmpDir.appendingPathComponent("page.webloc")
+    let xmlData = try PropertyListSerialization.data(
+        fromPropertyList: ["URL": "https://example.com/page"],
+        format: .xml,
+        options: 0
+    )
+    try xmlData.write(to: xmlWebloc)
+    let resolvedXML = try URLNormalizer.normalize(xmlWebloc.path, homeDir: home)
+    check(!resolvedXML.isFileURL && resolvedXML.url.absoluteString == "https://example.com/page",
+          "XML .webloc resolves to https URL")
+
+    // Binary plist .webloc
+    let binWebloc = tmpDir.appendingPathComponent("binary.webloc")
+    let binData = try PropertyListSerialization.data(
+        fromPropertyList: ["URL": "https://example.com/binary"],
+        format: .binary,
+        options: 0
+    )
+    try binData.write(to: binWebloc)
+    let resolvedBin = try URLNormalizer.normalize(binWebloc.path, homeDir: home)
+    check(!resolvedBin.isFileURL && resolvedBin.url.absoluteString == "https://example.com/binary",
+          "Binary .webloc resolves to https URL")
+
+    // .inetloc
+    let inetloc = tmpDir.appendingPathComponent("link.inetloc")
+    let inetData = try PropertyListSerialization.data(
+        fromPropertyList: ["URL": "https://example.com/inet"],
+        format: .xml,
+        options: 0
+    )
+    try inetData.write(to: inetloc)
+    let resolvedInet = try URLNormalizer.normalize(inetloc.path, homeDir: home)
+    check(!resolvedInet.isFileURL && resolvedInet.url.absoluteString == "https://example.com/inet",
+          ".inetloc resolves to https URL")
+
+    // Windows .url (uppercase URL= with CRLF)
+    let winURL = tmpDir.appendingPathComponent("site.url")
+    try Data("[InternetShortcut]\r\nURL=https://example.com/win\r\n".utf8).write(to: winURL)
+    let resolvedWin = try URLNormalizer.normalize(winURL.path, homeDir: home)
+    check(!resolvedWin.isFileURL && resolvedWin.url.absoluteString == "https://example.com/win",
+          ".url resolves uppercase URL=")
+
+    // Windows .url (lowercase url=)
+    let winLower = tmpDir.appendingPathComponent("lower.url")
+    try Data("[InternetShortcut]\nurl=https://example.com/lower\n".utf8).write(to: winLower)
+    let resolvedLower = try URLNormalizer.normalize(winLower.path, homeDir: home)
+    check(!resolvedLower.isFileURL && resolvedLower.url.absoluteString == "https://example.com/lower",
+          ".url resolves lowercase url=")
+
+    // .webloc pointing to a file:// HTML path (no infinite recursion)
+    let htmlFile = tmpDir.appendingPathComponent("local.html")
+    try Data("<html></html>".utf8).write(to: htmlFile)
+    let fileWebloc = tmpDir.appendingPathComponent("local.webloc")
+    let fileWeblocData = try PropertyListSerialization.data(
+        fromPropertyList: ["URL": htmlFile.absoluteString],
+        format: .xml,
+        options: 0
+    )
+    try fileWeblocData.write(to: fileWebloc)
+    let resolvedFile = try URLNormalizer.normalize(fileWebloc.path, homeDir: home)
+    check(resolvedFile.isFileURL && resolvedFile.url.path == htmlFile.path,
+          ".webloc resolves to local file URL")
+
+    // Self-referential .webloc must not recurse infinitely
+    let selfWebloc = tmpDir.appendingPathComponent("self.webloc")
+    let selfData = try PropertyListSerialization.data(
+        fromPropertyList: ["URL": selfWebloc.absoluteString],
+        format: .xml,
+        options: 0
+    )
+    try selfData.write(to: selfWebloc)
+    let resolvedSelf = try URLNormalizer.normalize(selfWebloc.path, homeDir: home)
+    check(resolvedSelf.isFileURL && resolvedSelf.url.path == selfWebloc.path,
+          "self-referential .webloc stops after one resolution")
+
+    // Malformed .webloc throws
+    let badWebloc = tmpDir.appendingPathComponent("bad.webloc")
+    try Data("not a plist".utf8).write(to: badWebloc)
+    do {
+        _ = try URLNormalizer.normalize(badWebloc.path, homeDir: home)
+        check(false, "expected error for malformed .webloc")
+    } catch {
+        // Expected
+    }
+}
+
 @main
 struct TestCore {
     static func main() throws {
         try testURLNormalization()
+        try testShortcutFiles()
         try testResolutions()
         try testOutputNaming()
         testCaptureDelays()

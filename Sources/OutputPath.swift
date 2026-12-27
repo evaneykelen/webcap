@@ -50,13 +50,13 @@ enum CaptureDelay: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .auto: return "Auto"
-        case .none: return "None"
-        case .s1:   return "1s"
-        case .s2:   return "2s"
-        case .s3:   return "3s"
-        case .s5:   return "5s"
-        case .s10:  return "10s"
+        case .auto: return "Auto delay"
+        case .none: return "No delay"
+        case .s1:   return "1s delay"
+        case .s2:   return "2s delay"
+        case .s3:   return "3s delay"
+        case .s5:   return "5s delay"
+        case .s10:  return "10s delay"
         }
     }
 

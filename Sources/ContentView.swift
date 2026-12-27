@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var urlText: String = ""
     @Published var selectedPreset: ResolutionPreset = .default2056 {
         didSet {
             if let res = selectedPreset.resolution {
@@ -59,6 +58,8 @@ final class AppViewModel: ObservableObject {
     private let homeDir = OutputPath.resolveHomeDir()
     private let defaults: UserDefaults
     private var isInitializing = true
+    private var pendingDrops: [String] = []
+    private var batchSavedCount: Int = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -104,25 +105,6 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        var types: [UTType] = [.html, .svg]
-        if let xhtml = UTType(filenameExtension: "xhtml") {
-            types.append(xhtml)
-        }
-        panel.allowedContentTypes = types
-        panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url {
-            urlText = url.path
-            isError = false
-            lastSavedURL = nil
-            updateIdleStatus()
-        }
-    }
-
     func activeResolution() throws -> CaptureResolution {
         if let presetRes = selectedPreset.resolution {
             return presetRes
@@ -149,15 +131,43 @@ final class AppViewModel: ObservableObject {
         customHeightText = oldW
     }
 
-    func submit() {
-        guard !isBusy else { return }
+    func enqueueDroppedStrings(_ items: [String]) {
+        let cleaned = items
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        pendingDrops.append(contentsOf: cleaned)
+        if !isBusy {
+            batchSavedCount = 0
+            processNextDrop()
+        }
+    }
 
+    func handleDroppedString(_ dropped: String) {
+        enqueueDroppedStrings([dropped])
+    }
+
+    func handleDroppedURLs(_ urls: [URL]) {
+        let items = urls.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+        enqueueDroppedStrings(items)
+    }
+
+    private func queuedSuffix() -> String {
+        pendingDrops.isEmpty ? "" : " (+\(pendingDrops.count) queued)"
+    }
+
+    private func processNextDrop() {
+        guard !isBusy, !pendingDrops.isEmpty else { return }
+
+        let rawInput = pendingDrops.removeFirst()
         let target: NormalizedURL
         let resolution: CaptureResolution
         do {
-            target = try URLNormalizer.normalize(urlText, homeDir: homeDir)
+            target = try URLNormalizer.normalize(rawInput, homeDir: homeDir)
             resolution = try activeResolution()
         } catch {
+            pendingDrops.removeAll()
+            batchSavedCount = 0
             showError(error.localizedDescription)
             return
         }
@@ -169,9 +179,10 @@ final class AppViewModel: ObservableObject {
         isBusy = true
         isError = false
         lastSavedURL = nil
-        statusText = fullPage
+        statusText = (fullPage
             ? "Rendering \(resolution.width * selectedScale.rawValue)×auto (\(selectedScale.label))…"
-            : "Rendering \(resolution.scaled(by: selectedScale).label) (\(selectedScale.label))…"
+            : "Rendering \(resolution.scaled(by: selectedScale).label) (\(selectedScale.label))…")
+            + queuedSuffix()
 
         Task {
             do {
@@ -183,69 +194,94 @@ final class AppViewModel: ObservableObject {
                     wait: selectedDelay.wait,
                     onStatus: { message in
                         guard self.isBusy else { return }
-                        self.statusText = message
+                        self.statusText = message + self.queuedSuffix()
                     },
                     outputURL: output.url
                 )
+                batchSavedCount += 1
                 isBusy = false
                 isError = false
-                urlText = ""
                 lastSavedURL = output.url
-                statusText = "Saved to Desktop: \(output.filename) (\(actual.label) · \(selectedScale.label))"
+                if !pendingDrops.isEmpty {
+                    processNextDrop()
+                } else {
+                    if batchSavedCount > 1 {
+                        statusText = "Saved \(batchSavedCount) captures to Desktop — latest: \(output.filename) (\(actual.label) · \(selectedScale.label))"
+                    } else {
+                        statusText = "Saved to Desktop: \(output.filename) (\(actual.label) · \(selectedScale.label))"
+                    }
+                    batchSavedCount = 0
+                }
             } catch {
                 isBusy = false
+                pendingDrops.removeAll()
+                batchSavedCount = 0
                 showError(error.localizedDescription)
             }
         }
     }
 
-    func handleDroppedString(_ dropped: String) {
-        let trimmed = dropped.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        urlText = trimmed
-        submit()
-    }
-
     func handleDropProviders(_ providers: [NSItemProvider]) -> Bool {
-        if let fileProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) {
-            fileProvider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { [weak self] data, _ in
-                guard let value = Self.extractDroppedString(from: data, preferFilePath: true) else { return }
-                Task { @MainActor [weak self] in
-                    self?.handleDroppedString(value)
+        guard !providers.isEmpty else { return false }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var results = Array<String?>(repeating: nil, count: providers.count)
+        var acceptedAny = false
+
+        for (index, provider) in providers.enumerated() {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                acceptedAny = true
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                    if let value = Self.extractDroppedString(from: data, preferFilePath: true) {
+                        lock.lock()
+                        results[index] = value
+                        lock.unlock()
+                    }
+                    group.leave()
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                acceptedAny = true
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.url.identifier) { data, _ in
+                    if let value = Self.extractDroppedString(from: data, preferFilePath: false) {
+                        lock.lock()
+                        results[index] = value
+                        lock.unlock()
+                    }
+                    group.leave()
+                }
+            } else if provider.canLoadObject(ofClass: NSString.self) {
+                acceptedAny = true
+                group.enter()
+                _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                    if let str = object as? NSString {
+                        lock.lock()
+                        results[index] = str as String
+                        lock.unlock()
+                    }
+                    group.leave()
                 }
             }
-            return true
         }
 
-        if let urlProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }) {
-            urlProvider.loadDataRepresentation(forTypeIdentifier: UTType.url.identifier) { [weak self] data, _ in
-                guard let value = Self.extractDroppedString(from: data, preferFilePath: false) else { return }
-                Task { @MainActor [weak self] in
-                    self?.handleDroppedString(value)
-                }
+        guard acceptedAny else { return false }
+
+        group.notify(queue: .main) { [weak self] in
+            let items = results.compactMap { $0 }
+            Task { @MainActor [weak self] in
+                self?.enqueueDroppedStrings(items)
             }
-            return true
         }
-
-        if let textProvider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
-            _ = textProvider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
-                guard let str = object as? NSString else { return }
-                let value = str as String
-                Task { @MainActor [weak self] in
-                    self?.handleDroppedString(value)
-                }
-            }
-            return true
-        }
-
-        return false
+        return true
     }
 
     nonisolated private static func extractDroppedString(from data: Data?,
                                                        preferFilePath: Bool) -> String? {
         guard let data else { return nil }
         if let url = URL(dataRepresentation: data, relativeTo: nil) {
-            return (preferFilePath && url.isFileURL) ? url.path : url.absoluteString
+            return (preferFilePath && url.isFileURL) ? url.standardizedFileURL.path : url.absoluteString
         }
         return String(data: data, encoding: .utf8)
     }
@@ -262,113 +298,84 @@ struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // URL entry + Submit
-            HStack(spacing: 8) {
-                TextField("https://example.com or /path/to/index.html", text: $model.urlText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { model.submit() }
-
-                Button {
-                    model.chooseFile()
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .accessibilityLabel("Choose local file")
-                .help("Choose local file…")
-                .disabled(model.isBusy)
-
-                Button("Save") {
-                    model.submit()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(model.isBusy)
-            }
-
-            // Resolution Picker (+ inline custom W x H) and full-page option
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Picker("Resolution:", selection: $model.selectedPreset) {
-                        ForEach(ResolutionPreset.standardPresets) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
-                        Divider()
-                        ForEach(ResolutionPreset.tailwindPresets) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
-                        Divider()
-                        Text(ResolutionPreset.custom.displayName).tag(ResolutionPreset.custom)
+            // Resolution, full-page, delay, and DPI controls in a single row
+            HStack(spacing: 12) {
+                Picker("Resolution", selection: $model.selectedPreset) {
+                    ForEach(ResolutionPreset.standardPresets) { preset in
+                        Text(preset.displayName).tag(preset)
                     }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 270, alignment: .leading)
+                    Divider()
+                    ForEach(ResolutionPreset.tailwindPresets) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                    Divider()
+                    Text(ResolutionPreset.custom.displayName).tag(ResolutionPreset.custom)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                .help("Capture viewport resolution")
 
-                    if model.selectedPreset == .custom {
-                        HStack(spacing: 5) {
-                            TextField("W", text: $model.customWidthText)
-                                .textFieldStyle(.roundedBorder)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 68)
-                            Text("×")
-                                .foregroundStyle(.secondary)
-                            TextField("H", text: $model.customHeightText)
-                                .textFieldStyle(.roundedBorder)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 68)
-                                .disabled(model.ignoreHeight)
-                                .opacity(model.ignoreHeight ? 0.45 : 1.0)
-                            Button {
-                                model.swapCustomDimensions()
-                            } label: {
-                                Image(systemName: "arrow.left.arrow.right")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Swap width and height")
+                if model.selectedPreset == .custom {
+                    HStack(spacing: 5) {
+                        TextField("W", text: $model.customWidthText)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 58)
+                        Text("×")
+                            .foregroundStyle(.secondary)
+                        TextField("H", text: $model.customHeightText)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 58)
                             .disabled(model.ignoreHeight)
                             .opacity(model.ignoreHeight ? 0.45 : 1.0)
-                            Text("px")
-                                .foregroundStyle(.secondary)
+                        Button {
+                            model.swapCustomDimensions()
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
                         }
+                        .buttonStyle(.borderless)
+                        .help("Swap width and height")
+                        .disabled(model.ignoreHeight)
+                        .opacity(model.ignoreHeight ? 0.45 : 1.0)
+                        Text("px")
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 0)
                 }
-                .frame(height: 26)
 
-                HStack(spacing: 12) {
-                    Toggle("Ignore height", isOn: $model.ignoreHeight)
-                        .toggleStyle(.checkbox)
+                Toggle("Ignore height", isOn: $model.ignoreHeight)
+                    .toggleStyle(.checkbox)
+                    .fixedSize()
 
-                    Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-                    HStack(spacing: 6) {
-                        Text("Delay:")
-                            .foregroundStyle(.secondary)
-                        Picker("Delay", selection: $model.delay) {
-                            Text(CaptureDelay.auto.displayName).tag(CaptureDelay.auto)
-                            Divider()
-                            ForEach(CaptureDelay.manualPresets) { option in
-                                Text(option.displayName).tag(option)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .fixedSize()
-                        .help("Auto waits for network requests and DOM updates to settle. Choose a fixed delay for animations or slow scripts, or None for immediate capture.")
+                Picker("Delay", selection: $model.delay) {
+                    Text(CaptureDelay.auto.displayName).tag(CaptureDelay.auto)
+                    Divider()
+                    ForEach(CaptureDelay.manualPresets) { option in
+                        Text(option.displayName).tag(option)
                     }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                .help("Auto waits for network requests and DOM updates to settle. Choose a fixed delay for animations or slow scripts, or No delay for immediate capture.")
 
-                    HStack(spacing: 6) {
-                        Text("DPI:")
-                            .foregroundStyle(.secondary)
-                        Picker("DPI", selection: $model.scale) {
-                            ForEach(CaptureScale.allCases) { s in
-                                Text(s.label).tag(s)
-                            }
+                HStack(spacing: 6) {
+                    Text("DPI:")
+                        .foregroundStyle(.secondary)
+                    Picker("DPI", selection: $model.scale) {
+                        ForEach(CaptureScale.allCases) { s in
+                            Text(s.label).tag(s)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 114)
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 114)
                 }
             }
+            .frame(height: 26)
 
             // Drop zone banner
             ZStack {
@@ -380,19 +387,34 @@ struct ContentView: View {
                         style: StrokeStyle(lineWidth: model.isDropTargeted ? 2 : 1, dash: [6, 4])
                     )
 
-                HStack(spacing: 10) {
-                    Image(systemName: model.isDropTargeted ? "arrow.down.circle.fill" : "arrow.down.doc")
-                        .font(.title3)
-                        .foregroundStyle(model.isDropTargeted ? Color.accentColor : .secondary)
-                    Text(model.isDropTargeted
-                         ? "Release to capture immediately"
-                         : "Drop a local HTML file or browser URL anywhere here to capture")
-                        .font(.callout)
-                        .foregroundStyle(model.isDropTargeted ? Color.accentColor : .secondary)
+                if model.isDropTargeted {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
+                        Text(model.isBusy ? "Release to queue capture" : "Release to capture")
+                            .font(.callout)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(.horizontal, 12)
+                } else {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.doc")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            Text("Drop an HTML file or browser URL here")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("or drop onto the Webcap icon in the Dock or Finder")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
                 }
-                .padding(.horizontal, 12)
             }
-            .frame(height: 56)
+            .frame(minHeight: 72, maxHeight: .infinity)
 
             // Status footer
             HStack(spacing: 8) {
@@ -421,7 +443,7 @@ struct ContentView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .frame(minWidth: 480, minHeight: 228)
+        .frame(minWidth: 720, minHeight: 184)
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $model.isDropTargeted) { providers in
             model.handleDropProviders(providers)
         }

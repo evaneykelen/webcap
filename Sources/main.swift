@@ -115,25 +115,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = AppViewModel()
     var window: NSWindow?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            bringWindowToFront()
+        }
+        return true
+    }
+
+    func bringWindowToFront() {
+        if window == nil {
+            showMainWindow()
+        }
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let first = urls.first else { return }
-        let value = first.isFileURL ? first.path : first.absoluteString
-        viewModel.handleDroppedString(value)
+        guard !urls.isEmpty else { return }
+        bringWindowToFront()
+        viewModel.handleDroppedURLs(urls)
+    }
+
+    @objc func handleDropService(_ pboard: NSPasteboard,
+                                 userData: String?,
+                                 error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let items: [String]
+        if let urls = pboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+           !urls.isEmpty {
+            items = urls.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+        } else if let urlStr = pboard.string(forType: .URL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !urlStr.isEmpty {
+            items = [urlStr]
+        } else if let text = pboard.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty {
+            items = [text]
+        } else {
+            error.pointee = "No URL or file found to capture." as NSString
+            return
+        }
+
+        bringWindowToFront()
+        viewModel.enqueueDroppedStrings(items)
     }
 
     func showMainWindow() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 248),
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 196),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "Webcap"
-        win.minSize = NSSize(width: 480, height: 228)
+        win.minSize = NSSize(width: 720, height: 184)
         let hosting = NSHostingView(rootView: ContentView(model: viewModel))
         hosting.sizingOptions = []
         win.contentView = hosting
@@ -184,6 +232,7 @@ if let captureURL = options.captureURL {
         let delegate = AppDelegate()
         retainedDelegate = delegate
         app.delegate = delegate
+        app.servicesProvider = delegate
         app.setActivationPolicy(.regular)
         app.mainMenu = buildMenuBar()
         delegate.showMainWindow()

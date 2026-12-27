@@ -18,10 +18,12 @@ struct NormalizedURL: Equatable, Sendable {
 }
 
 enum URLNormalizer {
-    static func normalize(_ rawInput: String, homeDir: String) throws -> NormalizedURL {
+    static func normalize(_ rawInput: String,
+                          homeDir: String,
+                          allowShortcutResolution: Bool = true) throws -> NormalizedURL {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw WebcapError.message("Please enter a URL or local file path.")
+            throw WebcapError.message("Please drop a URL or local file path.")
         }
 
         let lower = trimmed.lowercased()
@@ -43,7 +45,10 @@ enum URLNormalizer {
             guard let url = URL(string: trimmed), url.isFileURL else {
                 throw WebcapError.message("Invalid file:// URL: \(trimmed)")
             }
-            return NormalizedURL(url: url, isFileURL: true, displayString: url.path)
+            return try resolveLocalFile(url,
+                                        displayString: url.path,
+                                        homeDir: homeDir,
+                                        allowShortcutResolution: allowShortcutResolution)
         }
 
         // Case 2: http:// or https:// URL
@@ -57,7 +62,10 @@ enum URLNormalizer {
         // Case 3: Absolute local filesystem path
         if trimmed.hasPrefix("/") {
             let url = URL(fileURLWithPath: trimmed)
-            return NormalizedURL(url: url, isFileURL: true, displayString: trimmed)
+            return try resolveLocalFile(url,
+                                        displayString: trimmed,
+                                        homeDir: homeDir,
+                                        allowShortcutResolution: allowShortcutResolution)
         }
 
         // Case 4: Tilde-expanded local filesystem path
@@ -72,7 +80,10 @@ enum URLNormalizer {
             let suffix = trimmed.count > 1 ? String(trimmed.dropFirst(1)) : ""
             let expanded = cleanHome + suffix
             let url = URL(fileURLWithPath: expanded)
-            return NormalizedURL(url: url, isFileURL: true, displayString: expanded)
+            return try resolveLocalFile(url,
+                                        displayString: expanded,
+                                        homeDir: homeDir,
+                                        allowShortcutResolution: allowShortcutResolution)
         }
 
         // Case 5: Bare loopback host -> http://
@@ -90,6 +101,60 @@ enum URLNormalizer {
             throw WebcapError.message("Invalid URL: \(candidate)")
         }
         return NormalizedURL(url: url, isFileURL: false, displayString: candidate)
+    }
+
+    private static func resolveLocalFile(_ url: URL,
+                                         displayString: String,
+                                         homeDir: String,
+                                         allowShortcutResolution: Bool) throws -> NormalizedURL {
+        if allowShortcutResolution && FileManager.default.fileExists(atPath: url.path) {
+            let ext = url.pathExtension.lowercased()
+            if ext == "webloc" || ext == "inetloc" {
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    throw WebcapError.message("Could not read URL from \(url.lastPathComponent).")
+                }
+                guard let plist = (try? PropertyListSerialization.propertyList(
+                        from: data,
+                        options: [],
+                        format: nil
+                      )) as? [String: Any],
+                      let rawTarget = plist["URL"] as? String else {
+                    throw WebcapError.message("Could not read URL from \(url.lastPathComponent).")
+                }
+                let targetURL = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !targetURL.isEmpty else {
+                    throw WebcapError.message("Could not read URL from \(url.lastPathComponent).")
+                }
+                return try normalize(targetURL, homeDir: homeDir, allowShortcutResolution: false)
+            }
+
+            if ext == "url" {
+                guard let data = try? Data(contentsOf: url),
+                      let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                    throw WebcapError.message("Could not read URL from \(url.lastPathComponent).")
+                }
+                var extracted: String?
+                for line in text.components(separatedBy: .newlines) {
+                    let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedLine.lowercased().hasPrefix("url=") {
+                        let candidate = String(trimmedLine.dropFirst(4))
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !candidate.isEmpty {
+                            extracted = candidate
+                            break
+                        }
+                    }
+                }
+                guard let targetURL = extracted else {
+                    throw WebcapError.message("Could not read URL from \(url.lastPathComponent).")
+                }
+                return try normalize(targetURL, homeDir: homeDir, allowShortcutResolution: false)
+            }
+        }
+        return NormalizedURL(url: url, isFileURL: true, displayString: displayString)
     }
 
     private static func looksLikeLoopback(_ lower: String) -> Bool {

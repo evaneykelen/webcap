@@ -9,21 +9,21 @@ Built with Swift, SwiftUI, AppKit, WebKit, CoreGraphics, and ImageIO — compile
 ## Features
 
 - **Local & remote capture**: accepts `http://`, `https://`, `file://`, bare domains, `localhost`/`127.0.0.1`, absolute paths, and `~/...` paths.
-- **File picker & drag-and-drop**: click the folder icon, drop an HTML file or browser URL anywhere on the window, or drop an `.html` file straight onto `Webcap.app` in Finder or the Dock.
+- **Drag-and-drop only**: drop HTML, SVG, XHTML, `.webloc`/`.inetloc`/`.url` files, or browser URLs directly onto the Webcap window — or onto the Webcap icon in the Dock or Finder. Multiple dropped items are queued and captured automatically.
 - **Resolution presets & Tailwind breakpoints**:
   - Standard: Default (`2056×1329`), MacBook (`1440×900`), Full HD (`1920×1080`), 4K UHD (`3840×2160`), Mobile (`390×844`)
   - Tailwind: `sm` (`640×960`), `md` (`768×1024`), `lg` (`1024×768`), `xl` (`1280×800`), `2xl` (`1536×960`)
   - Custom width × height with quick swap (`W ↔ H`)
 - **Ignore height (full-page capture)**: measures full document height after fonts, images, and `requestAnimationFrame` layouts finish so tall pages keep their footers.
-- **Smart Auto settle & Delay**: defaults to **Auto**, which tracks in-flight `fetch`/`XMLHttpRequest` calls, subresource loads, DOM mutations, fonts, and images and waits until the page goes quiet before capturing; or choose **None** or a fixed delay (`1s`, `2s`, `3s`, `5s`, `10s`) for animations or slow scripts.
+- **Smart Auto settle & Delay**: defaults to **Auto delay**, which tracks in-flight `fetch`/`XMLHttpRequest` calls, subresource loads, DOM mutations, fonts, and images and waits until the page goes quiet before capturing; or choose **No delay** or a fixed delay (`1s`, `2s`, `3s`, `5s`, `10s`) for animations or slow scripts.
 - **1× / 2× / 3× DPI support**: keeps the CSS layout viewport at your chosen breakpoint while scaling output pixels and embedding PNG DPI metadata (`72` / `144` / `216` DPI).
 - **Persistent settings**: remembers your resolution, custom dimensions, ignore-height toggle, delay, and DPI across saves and launches.
-- **Datetime-stamped output**: saves collision-safe files to `~/Desktop/webcap-YYYY-MM-DD-HHMMSS.png`, clears the URL field on success, and offers **Reveal in Finder**.
+- **Datetime-stamped output**: saves collision-safe files to `~/Desktop/webcap-YYYY-MM-DD-HHMMSS.png` and offers **Reveal in Finder**.
 - **Unoccluded WebKit rendering**: keeps `requestAnimationFrame`, `ResizeObserver`, web fonts, and SVG overlays alive even for viewports larger than your display.
 
 ## Download
 
-Download the latest release (`Webcap-v1.1.0-macos-arm64.zip` for Apple Silicon) from [Releases](https://github.com/evaneykelen/webcap/releases/latest), unzip it, and move `Webcap.app` into `/Applications`.
+Download the latest release (`Webcap-v1.2.0-macos-arm64.zip` for Apple Silicon) from [Releases](https://github.com/evaneykelen/webcap/releases/latest), unzip it, and move `Webcap.app` into `/Applications`.
 
 Because the app is ad-hoc signed rather than notarized with an Apple Developer ID, macOS Gatekeeper may block the first launch. Allow it in **System Settings → Privacy & Security**, or run:
 
